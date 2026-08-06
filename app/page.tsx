@@ -13,71 +13,24 @@ const NUMPAD = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "⌫"];
 
 const MIN_AMOUNT = 1;
 
-// How long the iframe height must stay unchanged before the checkout is
-// considered fully rendered. Each load emits a burst of height events a few
-// hundred ms apart; 600ms of quiet reliably means the pay button is in.
-const HEIGHT_SETTLE_MS = 600;
-// Reserve the checkout's final footprint (pay button + terms) so the page
-// layout doesn't shift when the skeleton swaps out.
-const CHECKOUT_RESERVED_HEIGHT = 92;
-// Safety valve: reveal the checkout area even if no height event ever
-// arrives (iframe blocked, order failed), so the skeleton can't pulse forever.
-const REVEAL_MAX_WAIT_MS = 10000;
-
 export default function Home() {
   const [amount, setAmount] = useState("1");
   const [debouncedAmount, setDebouncedAmount] = useState("1");
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [checkoutReady, setCheckoutReady] = useState(false);
-  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const maxWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { order } = useCrossmintCheckout();
 
   console.log("[order] phase:", order?.phase, order);
 
-  // Puts the skeleton back for a new order. Clears any pending reveal timer
-  // from the previous checkout so it can't uncover the new one prematurely,
-  // and re-arms the max-wait fallback.
-  const resetCheckoutReady = useCallback(() => {
-    if (settleTimerRef.current) {
-      clearTimeout(settleTimerRef.current);
-      settleTimerRef.current = null;
-    }
-    if (maxWaitTimerRef.current) clearTimeout(maxWaitTimerRef.current);
-    maxWaitTimerRef.current = setTimeout(
-      () => setCheckoutReady(true),
-      REVEAL_MAX_WAIT_MS
-    );
-    setCheckoutReady(false);
-  }, []);
-
-  // The checkout iframe emits `ui:height.changed` several times while it
-  // loads (terms line first, then the pay button once the PSP initializes),
-  // which is what causes the visible "bump". Instead of revealing on the
-  // first event, keep the skeleton up until the height has been stable for
-  // HEIGHT_SETTLE_MS — i.e. the last piece of UI has rendered.
+  // Reveal the checkout only once the express checkout button is rendered.
+  // Earlier signals (like iframe resizes) fire while the terms line is up but
+  // the button isn't, which is what makes the checkout visibly jump.
   useEffect(() => {
     const handler = (e: MessageEvent) => {
-      const msg = e.data;
-      if (typeof msg !== "object" || msg == null) return;
-      if (msg.event === "ui:height.changed") {
-        if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-        settleTimerRef.current = setTimeout(
-          () => setCheckoutReady(true),
-          HEIGHT_SETTLE_MS
-        );
-      }
+      if (e.data?.event === "ui:express-checkout.ready") setCheckoutReady(true);
     };
     window.addEventListener("message", handler);
-    maxWaitTimerRef.current = setTimeout(
-      () => setCheckoutReady(true),
-      REVEAL_MAX_WAIT_MS
-    );
-    return () => {
-      window.removeEventListener("message", handler);
-      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-      if (maxWaitTimerRef.current) clearTimeout(maxWaitTimerRef.current);
-    };
+    return () => window.removeEventListener("message", handler);
   }, []);
 
   const scheduleDebounce = useCallback((next: string) => {
@@ -86,10 +39,10 @@ export default function Home() {
     if (!Number.isNaN(parsed) && parsed >= MIN_AMOUNT) {
       timerRef.current = setTimeout(() => {
         setDebouncedAmount(next);
-        resetCheckoutReady();
+        setCheckoutReady(false);
       }, 500);
     }
-  }, [resetCheckoutReady]);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -117,7 +70,7 @@ export default function Home() {
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       setDebouncedAmount(value);
-      resetCheckoutReady();
+      setCheckoutReady(false);
     }, 500);
   };
 
@@ -175,35 +128,13 @@ export default function Home() {
       </div>
 
       {/* Checkout */}
-      <div
-        className="w-full relative"
-        style={{ minHeight: CHECKOUT_RESERVED_HEIGHT }}
-      >
-        {/* Skeleton: mimics the pay button + terms line footprint and
-            cross-fades out once the checkout height has settled. */}
-        <div
-          aria-hidden
-          className="absolute inset-x-0 top-0 flex flex-col items-center gap-2 transition-opacity duration-300"
-          style={{
-            opacity: checkoutReady ? 0 : 1,
-            pointerEvents: "none",
-          }}
-        >
-          <div className="h-[48px] w-full rounded-md bg-neutral-800 animate-pulse" />
-          <div className="h-[10px] w-3/4 rounded bg-neutral-800 animate-pulse" />
-        </div>
-        {/* While hidden, keep the checkout out of the layout flow (absolute)
-            so intermediate iframe heights during load can't reflow the page. */}
-        <div
-          className="transition-opacity duration-300"
-          style={{
-            opacity: checkoutReady ? 1 : 0,
-            pointerEvents: checkoutReady ? "auto" : "none",
-            position: checkoutReady ? "relative" : "absolute",
-            insetInline: checkoutReady ? undefined : 0,
-            top: checkoutReady ? undefined : 0,
-          }}
-        >
+      <div className="w-full min-h-[60px] relative">
+        {!checkoutReady && (
+          <div className="flex items-center justify-center h-[48px] bg-white rounded-md">
+            <div className="w-5 h-5 border-2 border-neutral-300 border-t-black rounded-full animate-spin" />
+          </div>
+        )}
+        <div style={{ visibility: checkoutReady ? "visible" : "hidden", position: checkoutReady ? "relative" : "absolute" }}>
           {data && (
             <CrossmintEmbeddedCheckout
               key={data.orderId}
