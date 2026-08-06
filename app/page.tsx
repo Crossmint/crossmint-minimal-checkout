@@ -22,19 +22,12 @@ export default function Home() {
 
   console.log("[order] phase:", order?.phase, order);
 
-  // Listen for iframe postMessage events to detect when the Apple Pay button renders
+  // Reveal the checkout only once the express checkout button is rendered.
+  // Earlier signals (like iframe resizes) fire while the terms line is up but
+  // the button isn't, which is what makes the checkout visibly jump.
   useEffect(() => {
     const handler = (e: MessageEvent) => {
-      const msg = e.data;
-      if (typeof msg !== "object" || msg == null) return;
-      console.log("[postMessage]", msg);
-      if (msg.event === "ui:express-checkout.ready") {
-        setCheckoutReady(true);
-      }
-      // Fallback: height change with meaningful size means content rendered
-      if (msg.event === "ui:height.changed") {
-        setCheckoutReady(true);
-      }
+      if (e.data?.event === "ui:express-checkout.ready") setCheckoutReady(true);
     };
     window.addEventListener("message", handler);
     return () => window.removeEventListener("message", handler);
