@@ -13,31 +13,46 @@ const NUMPAD = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "⌫"];
 
 const MIN_AMOUNT = 1;
 
+// How long the iframe height must stay unchanged before the checkout is
+// considered fully rendered. Each load emits a burst of height events a few
+// hundred ms apart; 600ms of quiet reliably means the pay button is in.
+const HEIGHT_SETTLE_MS = 600;
+// Reserve the checkout's final footprint (pay button + terms) so the page
+// layout doesn't shift when the skeleton swaps out.
+const CHECKOUT_RESERVED_HEIGHT = 92;
+
 export default function Home() {
   const [amount, setAmount] = useState("1");
   const [debouncedAmount, setDebouncedAmount] = useState("1");
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [checkoutReady, setCheckoutReady] = useState(false);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { order } = useCrossmintCheckout();
 
   console.log("[order] phase:", order?.phase, order);
 
-  // Listen for iframe postMessage events to detect when the Apple Pay button renders
+  // The checkout iframe emits `ui:height.changed` several times while it
+  // loads (terms line first, then the pay button once the PSP initializes),
+  // which is what causes the visible "bump". Instead of revealing on the
+  // first event, keep the skeleton up until the height has been stable for
+  // HEIGHT_SETTLE_MS — i.e. the last piece of UI has rendered.
   useEffect(() => {
     const handler = (e: MessageEvent) => {
       const msg = e.data;
       if (typeof msg !== "object" || msg == null) return;
-      console.log("[postMessage]", msg);
-      if (msg.event === "ui:express-checkout.ready") {
-        setCheckoutReady(true);
-      }
-      // Fallback: height change with meaningful size means content rendered
       if (msg.event === "ui:height.changed") {
-        setCheckoutReady(true);
+        if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = setTimeout(
+          () => setCheckoutReady(true),
+          HEIGHT_SETTLE_MS
+        );
       }
     };
     window.addEventListener("message", handler);
-    return () => window.removeEventListener("message", handler);
+    return () => {
+      window.removeEventListener("message", handler);
+      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+    };
   }, []);
 
   const scheduleDebounce = useCallback((next: string) => {
@@ -135,13 +150,30 @@ export default function Home() {
       </div>
 
       {/* Checkout */}
-      <div className="w-full min-h-[60px] relative">
-        {!checkoutReady && (
-          <div className="flex items-center justify-center h-[48px] bg-white rounded-md">
-            <div className="w-5 h-5 border-2 border-neutral-300 border-t-black rounded-full animate-spin" />
-          </div>
-        )}
-        <div style={{ visibility: checkoutReady ? "visible" : "hidden", position: checkoutReady ? "relative" : "absolute" }}>
+      <div
+        className="w-full relative"
+        style={{ minHeight: CHECKOUT_RESERVED_HEIGHT }}
+      >
+        {/* Skeleton: mimics the pay button + terms line footprint and
+            cross-fades out once the checkout height has settled. */}
+        <div
+          aria-hidden
+          className="absolute inset-x-0 top-0 flex flex-col items-center gap-2 transition-opacity duration-300"
+          style={{
+            opacity: checkoutReady ? 0 : 1,
+            pointerEvents: "none",
+          }}
+        >
+          <div className="h-[48px] w-full rounded-md bg-neutral-800 animate-pulse" />
+          <div className="h-[10px] w-3/4 rounded bg-neutral-800 animate-pulse" />
+        </div>
+        <div
+          className="transition-opacity duration-300"
+          style={{
+            opacity: checkoutReady ? 1 : 0,
+            pointerEvents: checkoutReady ? "auto" : "none",
+          }}
+        >
           {data && (
             <CrossmintEmbeddedCheckout
               key={data.orderId}
