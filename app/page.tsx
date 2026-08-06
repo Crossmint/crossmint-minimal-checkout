@@ -20,6 +20,9 @@ const HEIGHT_SETTLE_MS = 600;
 // Reserve the checkout's final footprint (pay button + terms) so the page
 // layout doesn't shift when the skeleton swaps out.
 const CHECKOUT_RESERVED_HEIGHT = 92;
+// Safety valve: reveal the checkout area even if no height event ever
+// arrives (iframe blocked, order failed), so the skeleton can't pulse forever.
+const REVEAL_MAX_WAIT_MS = 10000;
 
 export default function Home() {
   const [amount, setAmount] = useState("1");
@@ -27,9 +30,26 @@ export default function Home() {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [checkoutReady, setCheckoutReady] = useState(false);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const maxWaitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { order } = useCrossmintCheckout();
 
   console.log("[order] phase:", order?.phase, order);
+
+  // Puts the skeleton back for a new order. Clears any pending reveal timer
+  // from the previous checkout so it can't uncover the new one prematurely,
+  // and re-arms the max-wait fallback.
+  const resetCheckoutReady = useCallback(() => {
+    if (settleTimerRef.current) {
+      clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    if (maxWaitTimerRef.current) clearTimeout(maxWaitTimerRef.current);
+    maxWaitTimerRef.current = setTimeout(
+      () => setCheckoutReady(true),
+      REVEAL_MAX_WAIT_MS
+    );
+    setCheckoutReady(false);
+  }, []);
 
   // The checkout iframe emits `ui:height.changed` several times while it
   // loads (terms line first, then the pay button once the PSP initializes),
@@ -49,9 +69,14 @@ export default function Home() {
       }
     };
     window.addEventListener("message", handler);
+    maxWaitTimerRef.current = setTimeout(
+      () => setCheckoutReady(true),
+      REVEAL_MAX_WAIT_MS
+    );
     return () => {
       window.removeEventListener("message", handler);
       if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+      if (maxWaitTimerRef.current) clearTimeout(maxWaitTimerRef.current);
     };
   }, []);
 
@@ -61,10 +86,10 @@ export default function Home() {
     if (!Number.isNaN(parsed) && parsed >= MIN_AMOUNT) {
       timerRef.current = setTimeout(() => {
         setDebouncedAmount(next);
-        setCheckoutReady(false);
+        resetCheckoutReady();
       }, 500);
     }
-  }, []);
+  }, [resetCheckoutReady]);
 
   useEffect(() => {
     return () => {
@@ -92,7 +117,7 @@ export default function Home() {
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       setDebouncedAmount(value);
-      setCheckoutReady(false);
+      resetCheckoutReady();
     }, 500);
   };
 
@@ -167,11 +192,16 @@ export default function Home() {
           <div className="h-[48px] w-full rounded-md bg-neutral-800 animate-pulse" />
           <div className="h-[10px] w-3/4 rounded bg-neutral-800 animate-pulse" />
         </div>
+        {/* While hidden, keep the checkout out of the layout flow (absolute)
+            so intermediate iframe heights during load can't reflow the page. */}
         <div
           className="transition-opacity duration-300"
           style={{
             opacity: checkoutReady ? 1 : 0,
             pointerEvents: checkoutReady ? "auto" : "none",
+            position: checkoutReady ? "relative" : "absolute",
+            insetInline: checkoutReady ? undefined : 0,
+            top: checkoutReady ? undefined : 0,
           }}
         >
           {data && (
